@@ -1,0 +1,168 @@
+// Database schema for the AI email management agent.
+// Email bodies are stored only so the dashboard can show them locally; they are
+// never written to logs or the audit log.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Email {
+  id              String   @id @default(cuid())
+  /// Provider message id (Gmail message id, or synthetic id)
+  externalId      String   @unique
+  source          String   @default("gmail") // gmail | synthetic
+  threadId        String?
+  /// sha256 of normalized sender + subject + body, used for duplicate detection
+  contentHash     String
+  fromName        String?
+  fromAddress     String
+  to              String?
+  subject         String
+  snippet         String   @default("")
+  bodyText        String   @default("")
+  receivedAt      DateTime
+  link            String?
+  /// RFC 2822 Message-ID header, used for In-Reply-To when replying
+  messageIdHeader String?
+  attachmentNames String[] @default([])
+  linkCount       Int      @default(0)
+
+  // Pipeline results
+  status          String   @default("processed") // processed | duplicate | failed
+  duplicateOfId   String?
+  category        String? // Critical | Important | Normal | Promotional | Spam
+  confidence      Float?
+  priority        String? // P0 | P1 | P2 | P3 | IGNORED
+  isUrgent        Boolean  @default(false)
+  phishingSuspected Boolean @default(false)
+  injectionDetected Boolean @default(false)
+  ignored         Boolean  @default(false)
+  ignoreReason    String?
+  summary         String?
+  reason          String?
+  requiredAction  String?
+  actionType      String?
+  requiresResponse Boolean @default(false)
+  suggestedReply  String?
+  suggestedReplyStatus String? // pending_approval | approved | rejected | sent
+  replySentAt     DateTime?
+  replyGmailId    String?
+  /// Rule that triggered an automatic reply (or matched but was blocked)
+  autoReplyRuleId String?
+  /// Why an auto-reply was sent / blocked, shown to the user
+  replyNote       String?
+  deadlines       Json     @default("[]")
+  nextDeadline    DateTime?
+  signals         String[] @default([])
+  aiStatus        String   @default("ok") // ok | fallback | skipped
+  aiError         String?
+
+  // Human review
+  needsReview     Boolean  @default(false)
+  reviewReasons   String[] @default([])
+  reviewed        Boolean  @default(false)
+  reviewedAt      DateTime?
+  actionDone      Boolean  @default(false)
+
+  // User corrections
+  userCategory    String?
+  userPriority    String?
+  correctedAt     DateTime?
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  notifications   Notification[]
+  agentRuns       AgentRun[]
+
+  @@index([contentHash])
+  @@index([priority])
+  @@index([receivedAt])
+  @@index([threadId])
+}
+
+model Notification {
+  id         String    @id @default(cuid())
+  emailId    String
+  email      Email     @relation(fields: [emailId], references: [id], onDelete: Cascade)
+  priority   String
+  /// immediate | digest | daily_summary
+  delivery   String
+  title      String
+  payload    Json
+  read       Boolean   @default(false)
+  createdAt  DateTime  @default(now())
+
+  @@index([read, createdAt])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actor     String   // system | user | agent:<name>
+  action    String
+  emailId   String?
+  /// Metadata only — never email bodies, tokens or credentials
+  details   Json     @default("{}")
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model Preference {
+  id                 String   @id @default("singleton")
+  p2Delivery         String   @default("immediate") // immediate | digest
+  browserNotifications Boolean @default(true)
+  vipSenders         String[] @default([])
+  mutedSenders       String[] @default([])
+  autoSyncMinutes    Int      @default(2)
+  /// Master switch for automatic replies (rules below only apply when true)
+  autoReplyEnabled   Boolean  @default(false)
+  updatedAt          DateTime @updatedAt
+}
+
+model OAuthToken {
+  id               String   @id @default("gmail")
+  email            String?
+  /// AES-256-GCM encrypted JSON of the OAuth tokens
+  encryptedTokens  String
+  scope            String
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+/// One step performed by one agent for one email (orchestration trace).
+/// Metadata only: never email bodies.
+model AgentRun {
+  id         String   @id @default(cuid())
+  /// Short id of the sync/batch this step belongs to
+  batchId    String?
+  agent      String   // monitoring | classification | filtering | context | human_review | notification | orchestrator | reply
+  emailId    String?
+  email      Email?   @relation(fields: [emailId], references: [id], onDelete: Cascade)
+  status     String   // ok | fallback | skipped | error
+  /// Human-readable outcome, e.g. "Important (0.92), urgent"
+  outcome    String
+  durationMs Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  @@index([agent, createdAt])
+  @@index([emailId])
+}
+
+/// A user-written description of which emails should get an automatic reply.
+model AutoReplyRule {
+  id           String   @id @default(cuid())
+  /// Plain-text description, e.g. "Classmates asking for lecture notes"
+  description  String
+  /// Optional guidance for the reply, e.g. "Say I will share them on Friday"
+  instructions String?
+  enabled      Boolean  @default(true)
+  sentCount    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
